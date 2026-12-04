@@ -1,0 +1,674 @@
+""" ================================================================================================
+Institute....: Universidad Técnica Nacional
+Campus.......: Pacífico
+Career.......: Tecnologías de Información
+Period.......: 3-2026
+Document.....: api_articulos.py
+Goals........: API service for articles management, using MongoDB and Flask libraries
+                 - Create article
+                 - List articles (sorted by date, descending) / list one article
+                 - Update article body
+                 - Delete article
+                 - Add comments to an article
+Professor....: Jorge Ruiz (york)
+Student......: Josebeth Lacayo Arroyo / Dorian Hernandez Saenz
+================================================================================================"
+ 
+Este documento explica la estructura y la logica del proyecto incluido en
+examen03_clases.zip. El proyecto implementa una API REST de articulos y
+comentarios con Python, Flask, PyMongo y MongoDB.
+
+============================================================
+1. QUE HACE EL PROGRAMA
+============================================================
+
+La aplicacion permite administrar publicaciones o articulos.
+
+Cada articulo tiene:
+    _id           Identificador del articulo
+    titulo        Titulo del articulo
+    descripcion   Descripcion breve
+    cuerpo        Contenido completo
+    autor         Persona que escribe el articulo
+    fecha         Fecha y hora de creacion
+    comentarios   Lista de comentarios asociados
+
+Ejemplo conceptual de un articulo:
+
+{
+    "_id": "A1B2C3",
+    "titulo": "Mi primer articulo",
+    "descripcion": "Una introduccion",
+    "cuerpo": "Este es el contenido...",
+    "autor": "Ana",
+    "fecha": "2026-12-04 09:00:00",
+    "comentarios": []
+}
+
+Un comentario contiene:
+    comentario    Texto del comentario
+    autor         Persona que comenta
+    fecha         Fecha y hora del comentario
+
+Cuando se crea un articulo, comentarios empieza como una lista vacia [].
+Los comentarios se agregan despues.
+
+(no comentario predertimano si no vector vacio)
+
+============================================================
+2. COMO SE ORGANIZAN LOS ARCHIVOS
+============================================================
+
+El proyecto separa las responsabilidades en cinco archivos Python:
+
+Readme.md-Josebeth
+
+api_articulos.py-Josebeth
+    Es la parte principal de Flask. Configura la aplicacion, conecta con
+    MongoDB, define token(), maneja errores y recibe las solicitudes HTTP.
+
+cls_documento.py-Dorian
+    Contiene utilidades comunes: validar campos y convertir fechas a texto.
+
+cls_articulo.py-Josebeth
+    Define que es un articulo y como convertirlo desde/hacia JSON y MongoDB.
+
+cls_comentario.py-Dorian
+    Define que es un comentario y como convertirlo desde/hacia JSON y MongoDB.
+
+cls_articulo_dao.py-Josebeth
+    Contiene las operaciones que consultan o modifican la coleccion de
+    MongoDB. DAO significa Data Access Object: objeto de acceso a datos.
+
+La idea de esta separacion es:
+    Postman -> Flask (ruta) -> clases / DAO -> MongoDB
+    MongoDB -> DAO -> clases -> Flask -> respuesta JSON a Postman
+
+============================================================
+3. api_articulos.py: APLICACION Y RUTAS
+============================================================
+
+3.1 Importaciones
+
+from datetime import datetime
+import random
+
+from flask import Flask, jsonify, abort, make_response, request
+from flask_cors import CORS
+
+from cls_documento import Documento
+from cls_articulo import Articulo
+from cls_comentario import Comentario
+from cls_articulo_dao import ArticuloDAO
+
+Significado:
+- datetime permite trabajar con fecha y hora.
+- random se usa dentro de token().
+- Flask crea el servidor y las rutas.
+- jsonify convierte diccionarios/listas en respuestas JSON.
+- abort interrumpe la ruta y devuelve un error HTTP.
+- make_response permite construir respuestas HTTP.
+- request permite leer los datos enviados por Postman.
+- CORS permite solicitudes desde otros origenes.
+- Las clases propias separan la logica del proyecto.
+
+3.2 Crear Flask
+
+app = Flask(__name__)
+CORS(app)
+wsgi_app = app.wsgi_app
+
+Flask es el servidor de la API. Cada ruta se asocia con una funcion.
+CORS habilita el acceso desde otros origenes. wsgi_app expone la aplicacion
+para servidores compatibles con WSGI.
+
+3.3 Conexion a MongoDB
+
+from pymongo import MongoClient
+
+def contextDB():
+    conex = MongoClient(host=['127.0.0.1:27017'])
+    conexDB = conex.articulosdb
+    return conexDB
+
+MongoClient crea la conexion con MongoDB local:
+    127.0.0.1 = la computadora local
+    27017     = puerto habitual de MongoDB
+    articulosdb = base de datos utilizada por el proyecto
+
+MongoDB crea la base de datos y la coleccion cuando se insertan datos por
+primera vez. En este proyecto, la coleccion se llama articulo.
+
+Si MongoDB esta configurado con autenticacion, el archivo muestra como
+cambiar la conexion usando usuario y contrasena. No se debe inventar una
+contrasena: se utilizan las credenciales reales de la instalacion.
+
+3.4 Funcion token()
+
+def token():
+    ahora = datetime.now()
+    antes = datetime.strptime("1970-01-01", "%Y-%m-%d")
+    return str(hex(abs((ahora - antes).seconds) *
+                   random.randrange(10000000)).split('x')[-1]).upper()
+
+Esta es la funcion que el proyecto identifica como la misma funcion token()
+del profesor. Se utiliza para generar el identificador del articulo.
+El DAO la recibe como parametro y la ejecuta al crear el articulo.
+
+Nota para estudiar: esta funcion produce una cadena hexadecimal a partir
+de un calculo con la hora y un numero aleatorio. Para el examen, el proyecto
+la reutiliza como fue proporcionada. No hay que confundirla con ObjectId
+automatico de MongoDB.
+
+3.5 Manejadores de errores
+
+@app.errorhandler(400)
+@app.errorhandler(401)
+@app.errorhandler(403)
+@app.errorhandler(404)
+@app.errorhandler(500)
+
+Cada decorador indica que funcion responde cuando ocurre ese codigo HTTP.
+ 
+------------------------------------------------------------------------------------------------------------
+                                              ERRORES 
+------------------------------------------------------------------------------------------------------------
+
+
+400 Bad Request:
+    Los datos enviados no cumplen el formato o faltan campos.
+
+401 Unauthorized:
+    Solicitud no autorizada.
+
+403 Forbidden:
+    Acceso prohibido.
+
+404 Not Found:
+    No se encontro la ruta o el articulo solicitado.
+
+500 Internal Server Error:
+    Ocurrio un error interno, por ejemplo una excepcion al acceder a datos.
+
+La respuesta se construye con make_response(jsonify(...), codigo).
+
+3.6 Ruta /acerca
+
+@app.route('/acerca', methods=['GET'])
+def acerca():
+
+Es una ruta GET que devuelve informacion del curso, universidad, profesor,
+estudiantes, proyecto y fecha. El nombre de los estudiantes que aparece en
+el ZIP es un dato de ejemplo del proyecto; debe sustituirse por los datos
+correctos de quien entrega el examen.
+
+============================================================
+        4. cls_documento.py: VALIDACIONES Y FECHAS
+============================================================
+
+FORMATO_FECHA = "%Y-%m-%d %H:%M:%S"
+
+Este formato representa:
+    %Y = anio con cuatro digitos
+    %m = mes
+    %d = dia
+    %H = hora en formato de 24 horas
+    %M = minutos
+    %S = segundos
+
+Ejemplo: 2026-12-04 09:30:15
+
+Metodo campo_valido(datos, campo):
+
+Comprueba tres cosas:
+1. Que datos sea un diccionario.
+2. Que el campo exista dentro del diccionario.
+3. Que el valor sea texto (String) y no este vacio despues de quitar
+   espacios al inicio y al final.
+
+Ejemplo:
+    {"titulo": "Mi articulo"} -> valido para titulo
+    {"titulo": ""}             -> no valido
+    {"titulo": 123}            -> no valido
+    {}                         -> no valido
+
+Metodo fecha_texto(fecha):
+
+    return fecha.strftime(Documento.FORMATO_FECHA)
+
+Convierte un objeto datetime en texto para mostrarlo en el JSON.
+
+Diferencia importante:
+- datetime.now() produce un objeto de fecha/hora.
+- strftime(...) convierte ese objeto en una cadena de texto.
+- En este proyecto, MongoDB recibe la fecha como datetime en a_mongo().
+- La respuesta JSON muestra la fecha como texto en a_json().
+
+Por eso no se guarda el resultado de strftime como fecha DateTime en MongoDB.
+
+============================================================
+5. cls_articulo.py: CLASE ARTICULO
+============================================================
+
+La clase Articulo representa un articulo del sistema.
+
+Constructor:
+
+def __init__(self, titulo, descripcion, cuerpo, autor,
+             id=None, fecha=None, comentarios=None):
+
+Recibe los datos del articulo.
+- id puede iniciar como None porque token() lo asigna al guardar.
+- fecha usa datetime.now() si no se recibe una fecha.
+- comentarios usa [] si no se recibe una lista.
+
+Esta expresion es fundamental:
+    self.comentarios = comentarios if comentarios is not None else []
+
+Significa: si no recibimos comentarios, iniciar con una lista vacia.
+
+Metodo valido(datos):
+Verifica que existan y sean texto no vacio:
+    titulo, descripcion, cuerpo y autor.
+
+Metodo desde_json(datos):
+Toma los datos recibidos desde Postman y crea un objeto Articulo.
+strip() elimina espacios sobrantes al inicio y al final.
+
+Metodo desde_mongo(doc):
+Toma un documento obtenido de MongoDB y lo convierte en un objeto
+Articulo. Tambien convierte cada comentario del documento en un objeto
+Comentario.
+
+Metodo agregar_comentario(comentario):
+Agrega un comentario a la lista del articulo en memoria.
+
+Metodo a_mongo():
+Construye el diccionario que se guarda en MongoDB. La fecha se mantiene
+como datetime y los comentarios se convierten a sus diccionarios.
+
+Metodo a_json():
+Construye el diccionario que se devuelve a Postman. La fecha se transforma
+a texto con Documento.fecha_texto().
+
+============================================================
+6. cls_comentario.py: CLASE COMENTARIO
+============================================================
+
+La clase Comentario representa un comentario asociado a un articulo.
+
+Su constructor recibe:
+    comentario
+    autor
+    fecha
+
+Si no se recibe fecha, utiliza datetime.now().
+
+valido(datos):
+Verifica que comentario y autor existan, sean String y no esten vacios.
+
+desde_json(datos):
+Crea un objeto Comentario usando los datos enviados desde Postman.
+
+desde_mongo(doc):
+Crea un objeto Comentario usando un documento que ya esta en MongoDB.
+
+a_mongo():
+Prepara el comentario para guardarlo en MongoDB con su fecha datetime.
+
+a_json():
+Prepara el comentario para devolverlo en la respuesta JSON, mostrando
+la fecha como texto.
+
+============================================================
+7. cls_articulo_dao.py: OPERACIONES EN MONGODB
+============================================================
+
+El DAO es la clase que realiza las operaciones de base de datos.
+
+Constructor:
+
+def __init__(self, db, generar_id):
+    self.coleccion = db.articulo
+    self.generar_id = generar_id
+
+db es la base de datos que devuelve contextDB().
+db.articulo representa la coleccion articulo.
+generar_id recibe la funcion token.
+
+7.1 Crear articulo
+
+def crear(self, articulo):
+    articulo.id = self.generar_id()
+    self.coleccion.insert_one(articulo.a_mongo())
+    return articulo
+
+Logica:
+1. Ejecuta token() y asigna el resultado al ID del articulo.
+2. Convierte el objeto articulo a diccionario para MongoDB.
+3. insert_one() guarda un documento nuevo.
+4. Devuelve el articulo.
+
+7.2 Listar articulos
+
+def listar(self):
+    datos = self.coleccion.find().sort('fecha', -1)
+    return [Articulo.desde_mongo(doc) for doc in datos]
+
+find() busca todos los documentos.
+sort('fecha', -1) ordena por fecha descendente: los mas recientes primero.
+La lista por comprension convierte cada documento en objeto Articulo.
+
+7.3 Obtener un articulo
+
+def obtener(self, articulo_id):
+    doc = self.coleccion.find_one({'_id': {'$eq': articulo_id}})
+    if doc is None:
+        return None
+    return Articulo.desde_mongo(doc)
+
+find_one() busca un solo documento cuyo _id coincida con el ID recibido.
+Si no existe, devuelve None. Si existe, lo convierte en Articulo.
+
+7.4 Modificar solo el cuerpo
+
+def modificar_cuerpo(self, articulo_id, cuerpo):
+    resultado = self.coleccion.update_one(
+        {'_id': {'$eq': articulo_id}},
+        {'$set': {'cuerpo': cuerpo}}
+    )
+    return resultado.matched_count > 0
+
+update_one() busca el articulo por ID.
+$set cambia el campo cuerpo sin reemplazar el documento completo.
+matched_count indica si encontro un documento que coincida.
+
+La instruccion $set es clave porque el examen pide modificar solamente
+el cuerpo del articulo.
+
+7.5 Eliminar articulo
+
+def eliminar(self, articulo_id):
+    resultado = self.coleccion.delete_one(
+        {'_id': {'$eq': articulo_id}}
+    )
+    return resultado.deleted_count > 0
+
+delete_one() elimina un documento que coincida con el ID.
+deleted_count indica si se elimino alguno.
+
+7.6 Agregar comentario
+
+def agregar_comentario(self, articulo_id, comentario):
+    resultado = self.coleccion.update_one(
+        {'_id': {'$eq': articulo_id}},
+        {'$push': {'comentarios': comentario.a_mongo()}}
+    )
+    return resultado.matched_count > 0
+
+$push agrega un elemento al arreglo comentarios del articulo encontrado.
+No reemplaza los comentarios anteriores: agrega uno nuevo al arreglo.
+
+============================================================
+8. LAS SEIS RUTAS DE LA API
+============================================================
+
+A) CREAR ARTICULO
+Metodo: POST
+Ruta:   /articulos
+
+Pasos de la ruta:
+1. request.get_json(silent=True) lee el JSON enviado por Postman.
+2. Articulo.valido(datos) valida titulo, descripcion, cuerpo y autor.
+3. Articulo.desde_json(datos) crea el objeto.
+4. Se crea ArticuloDAO(contextDB(), token).
+5. dao.crear(articulo) asigna ID y guarda en MongoDB.
+6. jsonify devuelve el articulo.
+7. Codigo HTTP 201 indica que se creo un recurso.
+
+JSON de ejemplo para Postman:
+{
+    "titulo": "Mi primer articulo",
+    "descripcion": "Descripcion de prueba",
+    "cuerpo": "Contenido del articulo",
+    "autor": "Ana"
+}
+
+No se envia comentarios: el programa lo crea como [].
+Tampoco se necesita enviar el ID ni la fecha: el programa los genera.
+
+B) LISTAR TODOS LOS ARTICULOS
+Metodo: GET
+Ruta:   /articulos
+
+La ruta llama a dao.listar().
+Devuelve una lista de articulos ordenados por fecha descendente.
+Codigo HTTP: 200.
+
+C) CONSULTAR UN ARTICULO
+Metodo: GET
+Ruta:   /articulos/ID_DEL_ARTICULO
+
+Se envia el ID en la URL.
+dao.obtener(articulo_id) busca el documento.
+Si no existe, abort(404).
+Si existe, devuelve el articulo.
+Codigo HTTP: 200 cuando se encuentra.
+
+D) MODIFICAR SOLO EL CUERPO
+Metodo: PUT
+Ruta:   /articulos/ID_DEL_ARTICULO
+
+JSON de ejemplo:
+{
+    "cuerpo": "Este es el nuevo contenido"
+}
+
+Documento.campo_valido(datos, 'cuerpo') comprueba que el campo exista,
+sea texto y no este vacio.
+dao.modificar_cuerpo() utiliza $set para cambiar solo cuerpo.
+Si no encuentra el articulo, responde 404.
+Si lo modifica, responde 200.
+
+E) ELIMINAR ARTICULO
+Metodo: DELETE
+Ruta:   /articulos/ID_DEL_ARTICULO
+
+dao.eliminar() intenta eliminar el documento.
+Si no existe, responde 404.
+Si se elimina, responde:
+{
+    "deleted": true
+}
+Codigo HTTP: 200.
+
+F) AGREGAR COMENTARIO
+Metodo: POST
+Ruta:   /articulos/ID_DEL_ARTICULO/comentarios
+
+JSON de ejemplo:
+{
+    "comentario": "Excelente publicacion",
+    "autor": "Pedro"
+}
+
+La ruta:
+1. Lee el JSON.
+2. Valida comentario y autor.
+3. Crea un objeto Comentario.
+4. El DAO busca el articulo y utiliza $push para agregar el comentario.
+5. Si el articulo no existe, responde 404.
+6. Si lo agrega, responde 201.
+
+La fecha del comentario se genera automaticamente con datetime.now().
+
+============================================================
+9. METODOS HTTP QUE HAY QUE SABER
+============================================================
+
+GET:
+    Consultar o leer informacion. No crea ni modifica datos.
+
+POST:
+    Crear un recurso nuevo o agregar informacion, como un comentario.
+
+PUT:
+    Actualizar informacion existente. En esta prueba se utiliza para
+    cambiar solamente el cuerpo del articulo.
+
+DELETE:
+    Eliminar un recurso existente.
+
+En Postman se selecciona el metodo HTTP y se escribe la URL.
+Para POST y PUT se selecciona Body -> raw -> JSON y se envia el objeto JSON.
+
+============================================================
+10. CODIGOS DE RESPUESTA HTTP DEL PROYECTO
+============================================================
+
+200 OK:
+    La consulta, modificacion o eliminacion se realizo correctamente.
+
+201 Created:
+    Se creo un articulo o se agrego un comentario.
+
+400 Bad Request:
+    El JSON no contiene los campos requeridos o los valores no son validos.
+
+404 Not Found:
+    No se encontro el articulo solicitado.
+
+500 Internal Server Error:
+    Ocurrio un error interno durante la ejecucion.
+
+============================================================
+11. EJEMPLO DE FLUJO COMPLETO EN POSTMAN
+============================================================
+
+1. Ejecutar api_articulos.py para iniciar Flask.
+2. Consultar GET /acerca para revisar la informacion del proyecto.
+3. Enviar POST /articulos con titulo, descripcion, cuerpo y autor.
+4. Copiar el _id que devuelve la respuesta.
+5. Enviar GET /articulos para revisar todos los articulos.
+6. Enviar GET /articulos/ID para consultar uno.
+7. Enviar PUT /articulos/ID con un nuevo cuerpo.
+8. Enviar POST /articulos/ID/comentarios con comentario y autor.
+9. Consultar nuevamente GET /articulos/ID para verificar el comentario.
+10. Enviar DELETE /articulos/ID para eliminarlo.
+
+Es recomendable probar primero con un articulo de prueba y verificar el
+resultado antes de eliminarlo.
+
+============================================================
+12. PREGUNTAS QUE PUEDEN HACER EN EL EXAMEN
+============================================================
+
+1. Para que sirve Flask?
+   Para crear el servidor y definir las rutas de la API REST.
+
+2. Para que sirve MongoClient?
+   Para establecer la conexion entre Python y MongoDB.
+
+3. Para que sirve contextDB()?
+   Para crear la conexion y devolver la base de datos articulosdb.
+
+4. Para que sirve token()?
+   Para generar el identificador que se asigna al articulo.
+
+5. Para que sirve request.get_json()?
+   Para leer los datos JSON enviados por el cliente, por ejemplo Postman.
+
+6. Para que sirve jsonify()?
+   Para devolver informacion en formato JSON.
+
+7. Para que sirve abort(404)?
+   Para detener la ejecucion y responder que no se encontro el recurso.
+
+8. Diferencia entre find() y find_one()?
+   find() permite consultar varios documentos; find_one() devuelve uno.
+
+9. Para que sirve insert_one()?
+   Para insertar un documento nuevo.
+
+10. Para que sirve update_one()?
+    Para modificar un documento que coincida con el filtro.
+
+11. Para que sirve $set?
+    Para establecer o cambiar el valor de un campo.
+
+12. Para que sirve $push?
+    Para agregar un elemento a un arreglo, en este caso comentarios.
+
+13. Para que sirve delete_one()?
+    Para eliminar un documento que coincida con el filtro.
+
+14. Por que comentarios inicia como []?
+    Porque un articulo nuevo todavia no tiene comentarios.
+
+15. Por que se usa sort('fecha', -1)?
+    Para ordenar por fecha descendente, mostrando primero los articulos
+    mas recientes.
+
+16. Por que se usa matched_count?
+    Para comprobar si la consulta de actualizacion encontro un documento.
+
+17. Por que se usa deleted_count?
+    Para comprobar si se elimino un documento.
+
+18. Por que se separan las clases?
+    Para mantener separadas las rutas, los datos, las validaciones y el
+    acceso a MongoDB.
+
+============================================================
+13. PUNTOS QUE DEBES REVISAR ANTES DE ENTREGAR
+============================================================
+
+- Revisar que MongoDB este iniciado.
+- Confirmar si la conexion local requiere autenticacion.
+- Revisar que requirements.txt tenga las dependencias necesarias.
+- Sustituir los nombres de estudiantes de ejemplo en /acerca por los datos
+  correctos.
+- Probar las seis funciones en Postman.
+- Verificar que el articulo nuevo tenga comentarios: [].
+- Verificar que PUT cambie solamente cuerpo.
+- Verificar que los comentarios se agreguen y no borren los anteriores.
+- Verificar el orden descendente por fecha.
+- No subir la carpeta .venv a GitHub; es un entorno virtual local.
+- El examen solicita al menos tres actualizaciones del proyecto en GitHub.
+- Invitar al profesor al repositorio con permisos suficientes para descargar
+  el codigo.
+
+============================================================
+14. RESUMEN PARA MEMORIZAR
+============================================================
+
+RUTAS:
+POST   /articulos                         Crear articulo
+GET    /articulos                         Listar todos
+GET    /articulos/<id>                    Buscar uno
+PUT    /articulos/<id>                    Modificar cuerpo
+DELETE /articulos/<id>                    Eliminar
+POST   /articulos/<id>/comentarios        Agregar comentario
+GET    /acerca                            Informacion del proyecto
+
+MONGODB:
+insert_one()       Insertar
+find()             Consultar varios
+find_one()         Consultar uno
+update_one()       Modificar
+delete_one()       Eliminar
+$set               Cambiar un campo
+$push              Agregar a un arreglo
+sort('fecha', -1)  Orden descendente
+
+CONCEPTOS:
+Flask       = servidor y rutas
+Postman     = herramienta para probar la API
+MongoDB     = base de datos
+PyMongo     = libreria para conectar Python con MongoDB
+JSON        = formato para enviar y recibir datos
+token()     = genera el ID del articulo
+datetime    = maneja fecha y hora
+DAO         = clase que realiza operaciones en la base de datos
+
+FIN DE LA GUIA
